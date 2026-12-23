@@ -16,7 +16,7 @@ import numpy as np
 import pyarrow.parquet as pq
 
 CHUNK_S = 0.3
-LAGS_S = [1 / 30, 2 / 30, 4 / 30, 8 / 30, 16 / 30, 1.0, 2.0]
+LAGS_S = [1 / 30, 2 / 30, 4 / 30, 8 / 30, 16 / 30, 1.0, 2.0, 4.0, 8.0]
 
 
 def col(t, name):
@@ -160,13 +160,15 @@ def analyse_root(root, max_reg_eps=150, seed=0):
         E = reg.get(k, [])
         if len(E) >= 10:
             ntr = int(0.8 * len(E))
-            curves, local = [], None
+            curves, local, used = [], None, []
             for j in lag_steps:
                 def xy(eps):
                     X = [np.concatenate([s[1:-j], a[:-j - 1]], 1) for a, s in eps if len(a) > j + 2]
                     Y = [a[1 + j:] for a, s in eps if len(a) > j + 2]
                     return X, Y
                 Xtr, Ytr = xy(E[:ntr]); Xte, Yte = xy(E[ntr:])
+                if len(Xtr) < 5 or len(Xte) < 2: continue   # episodes shorter than this lag
+                used.append(j)
                 X, Y = np.concatenate(Xtr), np.concatenate(Ytr)
                 mu, sd = X.mean(0), X.std(0) + 1e-6
                 ym, ys = Y.mean(0), Y.std(0)
@@ -188,15 +190,15 @@ def analyse_root(root, max_reg_eps=150, seed=0):
             hl = []
             for m in range(2):
                 c = [cv[m] for cv in curves]
-                if any(v is None for v in c): hl.append(None); continue
-                c = np.array(c); lg = np.array(lag_steps) / fps
+                if not c or any(v is None for v in c): hl.append(None); continue
+                c = np.array(c); lg = np.array(used) / fps
                 i = np.nonzero(c >= 0.5)[0]
-                if len(i) == 0: hl.append(float(lg[-1]) * 2)        # never reaches 0.5 within 2 s (censored)
+                if len(i) == 0: hl.append(float(lg[-1]) * 2)        # never reaches 0.5 within the longest lag (censored)
                 elif i[0] == 0: hl.append(float(lg[0]))
                 else:
                     i = i[0]; w = (0.5 - c[i - 1]) / (c[i] - c[i - 1] + 1e-12)
                     hl.append(float(np.exp(np.log(lg[i - 1]) + w * (np.log(lg[i]) - np.log(lg[i - 1])))))
-            tr.update(lags_s=[j / fps for j in lag_steps], resid_L=[cv[0] for cv in curves], resid_R=[cv[1] for cv in curves],
+            tr.update(lags_s=[j / fps for j in used], resid_L=[cv[0] for cv in curves], resid_R=[cv[1] for cv in curves],
                       half_life_L=hl[0], half_life_R=hl[1],
                       half_life_ratio=(max(hl) / max(min(hl), 1e-6)) if None not in hl else None, local_asym_frac=local)
         out_tasks.append(tr)
