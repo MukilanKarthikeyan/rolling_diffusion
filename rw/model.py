@@ -13,9 +13,10 @@ import torch.nn as nn
 
 
 class DFModel(nn.Module):
-    def __init__(self, sd, ad, na=2, C=4, H=16, K=16, d=256, L=6, nh=4):
+    def __init__(self, sd, ad, na=2, C=4, H=16, K=16, d=256, L=6, nh=4, shift=1.0):
         super().__init__()
-        self.cfg = dict(sd=sd, ad=ad, na=na, C=C, H=H, K=K, d=d, L=L, nh=nh)
+        self.cfg = dict(sd=sd, ad=ad, na=na, C=C, H=H, K=K, d=d, L=L, nh=nh, shift=shift)
+        self.shift = shift
         self.sd, self.ad, self.na, self.C, self.H, self.K, self.W = sd, ad, na, C, H, K, C + H
         W = self.W
         self.zin = nn.Linear(sd, d)
@@ -45,24 +46,34 @@ class DFModel(nn.Module):
         return Ah, Zh
 
 
-def add_noise(x0, k, K, eps=None):
+def lvl2s(k, K, shift=1.0):
+    """Noise fraction s of level k. shift > 1 moves levels toward high noise (a log-SNR shift of
+    -2 ln(shift)): s = shift*u / (1 + (shift-1)*u), u = k/K. s(0) = 0 and s(K) = 1 always."""
+    u = k.float() / K
+    return (shift * u / (1 + (shift - 1) * u))[..., None]
+
+
+def add_noise(x0, k, K, eps=None, shift=1.0):
     """Noise x0 to per-token level k (k broadcastable to x0.shape[:-1])."""
-    s = (k.float() / K)[..., None]
+    s = lvl2s(k, K, shift)
     eps = torch.randn_like(x0) if eps is None else eps
     return (1 - s) * x0 + s * eps
 
 
-def ddim(x, x0h, k, k2, K):
-    """Move x from level k to level k2 <= k given the x0 prediction (deterministic)."""
-    s, s2 = (k.float() / K)[..., None], (k2.float() / K)[..., None]
+def ddim(x, x0h, k, k2, K, shift=1.0, eta=0.0):
+    """Move x from level k to level k2 <= k given the x0 prediction (deterministic for eta = 0;
+    eta > 0 replaces that share of the implied noise with fresh noise)."""
+    s, s2 = lvl2s(k, K, shift), lvl2s(k2, K, shift)
     eps = (x - (1 - s) * x0h) / s.clamp(min=1e-6)
+    if eta > 0:
+        eps = (1 - eta ** 2) ** 0.5 * eps + eta * torch.randn_like(eps)
     out = (1 - s2) * x0h + s2 * eps
     return torch.where(s > 0, out, x)
 
 
-def renoise(x, k, k2, K):
+def renoise(x, k, k2, K, shift=1.0):
     """Forward-noise x from level k to level k2 >= k."""
-    s, s2 = (k.float() / K)[..., None], (k2.float() / K)[..., None]
+    s, s2 = lvl2s(k, K, shift), lvl2s(k2, K, shift)
     r = (1 - s2) / (1 - s).clamp(min=1e-6)
     var = (s2 ** 2 - (r * s) ** 2).clamp(min=0)
     out = r * x + var.sqrt() * torch.randn_like(x)
@@ -155,7 +166,7 @@ def train(Z, A, joint=True, steps=20000, bs=256, lr=3e-4, seed=0, log=None, C=4,
         Aw = Ap[n[:, None], s[:, None] + idx[:W]]
         kA, kZ = sample_levels(bs, C, H, K, dev, na)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev != "cpu"):
-            Ah, Zh = model(add_noise(Aw, kA, K), add_noise(Zw, kZ, K), kA, kZ, zmask)
+            Ah, Zh = model(add_noise(Aw, kA, K, shift=model.shift), add_noise(Zw, kZ, K, shift=model.shift), kA, kZ, zmask)
         Ah, Zh = Ah.float(), Zh.float()
         wa = (kA > 0).float()[..., None]
         wz = (kZ > 0).float()[..., None]

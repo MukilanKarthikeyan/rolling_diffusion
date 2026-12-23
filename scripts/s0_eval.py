@@ -33,7 +33,7 @@ def make_ctrl(arm, model, joint, B, thr=None):
     'wedge:mp' (mask past actions), 'wedge:d=7' (re-noise +7 on trigger; ':oracle' for oracle trigger)."""
     name, *opts = arm.split(":")
     kv = dict(o.split("=") if "=" in o else (o, "1") for o in ",".join(opts).split(",") if o)
-    kw = dict(joint=joint, mask_past="mp" in kv, z_mode="mask" if "zmask" in kv else "co")
+    kw = dict(joint=joint, mask_past="mp" in kv, z_mode="mask" if "zmask" in kv else "co", eta=float(kv.get("eta", 0)))
     if name.startswith("chunk"):
         return Chunked(model, B, n_exec=int(name[5:]), **kw), False
     g = float(kv.get("g", 1.0))

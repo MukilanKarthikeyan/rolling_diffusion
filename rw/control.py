@@ -9,9 +9,9 @@ from .model import ddim, renoise, wedge_levels
 
 
 class _Base:
-    def __init__(self, model, B, joint=True, mask_past=False, z_mode="co"):
+    def __init__(self, model, B, joint=True, mask_past=False, z_mode="co", eta=0.0):
         self.m, self.B, self.joint = model, B, joint
-        self.mask_past, self.z_mode = mask_past, z_mode
+        self.mask_past, self.z_mode, self.eta, self.shift = mask_past, z_mode, eta, model.shift
         self.C, self.H, self.K = model.C, model.H, model.K
         self.dev = next(model.parameters()).device
         self.nfe = 0
@@ -42,10 +42,10 @@ class _Base:
             Ah, Zh = self.m(A_in, Z_in, kA_in, kZ_in, self.zmask)
         Ah, Zh = Ah.float(), Zh.float()
         self.nfe += 1
-        self.A = ddim(self.A, Ah[:, C:], self.kA, tgtA, K)
+        self.A = ddim(self.A, Ah[:, C:], self.kA, tgtA, K, self.shift, self.eta)
         self.kA = tgtA
         if self.joint and self.z_mode == "co":
-            self.Z = ddim(self.Z, Zh[:, C + 1:], self.kZ, tgtZ, K)
+            self.Z = ddim(self.Z, Zh[:, C + 1:], self.kZ, tgtZ, K, self.shift, self.eta)
             self.kZ = tgtZ
         self.Zh = Zh[:, C + 1:]
 
@@ -99,8 +99,8 @@ class Wedge(_Base):
             self.n_trig += trigger.float()
             kA2 = torch.where(trigger[:, None, None], (self.kA + self.delta).clamp(max=K), self.kA)
             kZ2 = torch.where(trigger[:, None], (self.kZ + self.delta).clamp(max=K), self.kZ)
-            self.A, self.kA = renoise(self.A, self.kA, kA2, K), kA2
-            self.Z, self.kZ = renoise(self.Z, self.kZ, kZ2, K), kZ2
+            self.A, self.kA = renoise(self.A, self.kA, kA2, K, self.shift), kA2
+            self.Z, self.kZ = renoise(self.Z, self.kZ, kZ2, K, self.shift), kZ2
         sA, sZ = self._split(self.sched)
         pA, pZ = self._split(self.sched_prev)
         tgtA = torch.where(self.kA <= sA, pA, torch.maximum(pA, self.kA - self.catchup))
