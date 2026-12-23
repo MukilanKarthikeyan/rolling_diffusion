@@ -37,7 +37,7 @@ def make_ctrl(arm, model, joint, B, thr=None):
     if name.startswith("chunk"):
         return Chunked(model, B, n_exec=int(name[5:]), **kw), False
     g = float(kv.get("g", 1.0))
-    s = sched(model.H, model.K, float(kv.get("gL", g)), float(kv.get("gR", g)), float(kv.get("gZ", g)))
+    s = sched(model.H, model.K, float(kv.get("gL", g)), float(kv.get("gR", g)), float(kv.get("gZ", min(float(kv.get("gL", g)), float(kv.get("gR", g))))))
     oracle = "oracle" in kv
     return Wedge(model, B, sched=s, delta=int(kv.get("d", 0)), catchup=int(kv.get("cu", 3)),
                  surprise_thr=None if oracle or "d" not in kv else thr, **kw), oracle

@@ -174,3 +174,31 @@ Full tables: `.venv/bin/python scripts/s0_table.py` on `runs/s0_eval.jsonl`.
   otherwise idle. Not measured: camera capture and preprocessing, a real V-JEPA checkpoint (the encoder
   here is a same-size random ViT), contention from other GPU jobs (training alongside halves speed), and
   the 16-call replan baseline (16x the denoiser, i.e. 27 ms at 100M — over budget at 50 Hz).
+
+### Per-arm (heterogeneous) wedge schedules (C18 first look) — `runs/s0_het.jsonl`, `runs/s0_het2.jsonl`
+
+Seed 0, 2000 rollouts per cell, no re-noising; both-arm success %, phi 0 / 16. L, R, Z are the wedge
+exponents for the left arm, right arm and observation tokens (smaller = steeper = more reactive).
+
+| model | L / R / Z | nominal | pushR | jumpR |
+|---|---|---|---|---|
+| action-only | 0.3 / 0.3 | 96.9 / 96.5 | 53.1 / 46.8 | 95.3 / 95.9 |
+| action-only | 0.3 / 0.2 | 97.9 / 98.1 | 86.4 / 85.0 | 96.3 / 98.2 |
+| action-only | 0.2 / 0.3 | 97.6 / 98.4 | 52.4 / 46.9 | 95.3 / 96.3 |
+| action-only | 0.5 / 0.2 | 92.5 / 90.6 | 81.1 / 77.3 | 89.9 / 90.2 |
+| action-only | 0.2 / 0.5 | 88.5 / 90.2 | 21.6 / 23.5 | 61.7 / 67.5 |
+| joint | 0.3 / 0.3 / 0.3 | 95.3 / 94.2 | 10.9 / 13.0 | 85.5 / 86.8 |
+| joint | 0.3 / 0.2 / 0.3 | 97.4 / 95.8 | 14.9 / 17.0 | 89.0 / 90.0 |
+| joint | 0.3 / 0.2 / 0.2 | 97.9 / 97.6 | 35.5 / 46.1 | 97.7 / 96.6 |
+| joint | 0.5 / 0.2 / 0.2 | 94.3 / 94.2 | 33.1 / 43.3 | 93.5 / 92.9 |
+| joint | 0.2 / 0.5 / 0.2 | 93.0 / 95.5 | 18.0 / 21.7 | 85.1 / 89.4 |
+
+- Mixed per-arm schedules run without breaking the other arm: each arm's success tracks its own
+  exponent (action-only 0.3 / 0.2 recovers right-arm pushes as well as 0.2 / 0.2 does, 85-86%).
+- In the joint model, reactivity to a push is set mostly by the observation tokens' schedule, not the
+  pushed arm's: steepening only the right arm moves pushR from 11-13% to 15-17%; steepening the
+  observation tokens too gives 36-46%.
+- Not yet a C18 test: this toy has no task where one arm *benefits* from a shallower schedule, phi
+  (right-arm delay) shows no interaction, and agreement is confounded by the model-fit residual.
+- Eval default fixed: `wedge:gL=..,gR=..` without `gZ` used to leave the observation tokens
+  on the linear schedule (joint rows in `runs/s0_het.jsonl` are confounded; use `runs/s0_het2.jsonl`). It now defaults to the steeper arm.
