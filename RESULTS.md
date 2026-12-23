@@ -13,7 +13,7 @@ Jetson Thor unless noted. A claim ID (C1..C31) refers to the plan's assumption l
   autocast (fp32 is 2.5x slower). The GPU is memory-bandwidth bound: layer norm, adds and copies cost
   as much as the matmuls. Two jobs at once halve each other's speed.
 
-### C21 delusion T-maze (seed 0 only; seeds 1-2 pending) — `scripts/s0_tmaze.py`
+### C21 delusion T-maze (seed 0; 3-seed table further down) — `scripts/s0_tmaze.py`
 Cue is hidden until 6 steps in, then visible. Success = ends on the cued side. 2,000 test episodes.
 `conflict` = episodes where the policy's own early lean contradicts the cue.
 
@@ -105,3 +105,72 @@ login that has accepted their terms; they are not analysed yet.
 - This needs `.venv311b` (mujoco 2.3.7, dm_control 1.0.14, the versions ACT used). Under mujoco 3.8.1
   (`.venv311`) the end-effector env's mocap weld is soft and the handover drops the cube; closed-loop
   evaluation should use the same 2.3.7 environment for consistency. Insertion script not written yet.
+
+### Day-1 queue results (40k-step models, seed 0, 2000 rollouts per cell, phi 0 and 16 averaged)
+
+Full tables: `.venv/bin/python scripts/s0_table.py` on `runs/s0_eval.jsonl`.
+
+**TwoArm-Fork, both-arm success %** (1 call per step unless noted; watchdog threshold 0.5)
+
+| arm | model | nominal | pushL | pushR | jumpR | glitchL |
+|---|---|---|---|---|---|---|
+| replan every step (16 calls) | joint | 99.9 | – | 100.0 | – | – |
+| replan every step (16 calls) | action-only | 99.0 | – | 99.5 | – | – |
+| chunked, 8 executed (2 calls/step) | joint | 49.8 | 49.5 | 51.4 | 44.7 | 48.8 |
+| chunked, 8 executed | action-only | 33.3 | 34.9 | 33.9 | 23.4 | 31.9 |
+| wedge, exponent 1 (linear) | joint | 34.2 | 5.7 | 7.3 | 3.0 | 32.9 |
+| wedge 0.5 | joint | 84.5 | 12.7 | 14.6 | 40.9 | 84.5 |
+| wedge 0.3 | joint | 95.0 | 10.7 | 12.8 | 86.4 | 95.2 |
+| wedge 0.3 | action-only | 97.1 | 40.4 | 51.3 | 95.6 | 96.3 |
+| wedge 0.2 | joint | 99.2 | 34.3 | 41.0 | 97.9 | 99.0 |
+| wedge 0.2 | action-only | 98.7 | 85.4 | 86.4 | 97.2 | 98.6 |
+| wedge 0.3, future obs tokens masked | joint | 97.9 | 45.3 | 40.3 | 97.5 | 97.9 |
+| wedge 0.3 + surprise re-noise, 7 levels | joint | 99.7 | 99.8 | 99.8 | 99.7 | 99.6 |
+| wedge 0.3 + surprise re-noise, 11 levels | joint | 99.4 | 99.8 | 99.9 | 99.6 | 99.7 |
+| wedge 0.3 + oracle-triggered re-noise, 7 levels | action-only | 96.8 | 98.9 | 98.9 | 95.3 | 97.0 |
+
+- C5 at toy scale: the joint model's own prediction error is enough to trigger re-noising; it recovers
+  pushes from 11-13% to 99.8% at one call per step and also lifts nominal and glitch conditions
+  (no false-trigger cost visible; spurious switches 0.00%). The action-only model has no surprise signal
+  and needs an oracle trigger to get the same recovery.
+- Without re-noising the joint wedge is *stickier* than the action-only wedge after a push (11-13% vs
+  40-51% at exponent 0.3). Masking the joint model's future observation tokens removes the gap
+  (40-45%): the partially denoised predicted observations hold the plan to the stale mode.
+- The chunked baseline is weak here because the corridor needs per-step correction; it is not a tuned
+  Diffusion Policy baseline (no receding-horizon tuning beyond 8 of 16).
+- Inter-arm agreement stays 71-82% in every arm (target 90%); see the model-fit residual above.
+
+**T-maze (C21), 3 seeds x 2000 episodes, mean ± sd over seeds**: success % / success % in conflict episodes
+
+| demos | replan every step | wedge 0.5 | wedge + re-noise | world-model delusion index |
+|---|---|---|---|---|
+| Markov expert | 99.5±0.2 / 98.1 | 50.2±1.2 / 13.5 | 99.4±0.5 / 97.7 | 0.02 |
+| privileged expert | 50.0±0.4 / 0.0 | 49.9±0.6 / 0.0 | 49.5±0.6 / 0.0 (9 triggers/ep) | 0.89-0.95 |
+| priv + pushes, clean history | 65.2±10.8 / 31.2 | 51.1±1.8 / 2.6 | 64.0±11.7 / 30.0 | 0.86-0.92 |
+| priv + pushes, masked history | 99.3±0.3 / 99.2 | 53.6±1.6 / 8.7 | 98.7±0.7 / 98.8 | 0.83-0.94 |
+| priv + 50% cue-blind | 99.5±0.2 / 99.4 | 59.9±4.1 / 41.6 | 99.7±0.2 / 99.7 | 0.47-0.53 |
+| priv + pushes + cue-blind | 99.9±0.1 / 99.9 | 66.3±8.0 / 49.9 | 99.9±0.1 / 100.0 | 0.43-0.51 (0.13 chunk1 + masked) |
+
+- The seed-0 conclusions hold over three seeds. Pushes with clean action history are seed-dependent
+  (sd 11 points); pushes with masked history, or cue-blind demos, are reliable.
+- The world-model slice is still deluded in every arm except replan-every-step with masked history on
+  the push + blind data.
+
+**Thor latency (C25)** — `scripts/thor_profile.py`, fp16, batch 1, synthetic ViT encoder + DF denoiser,
+128 denoiser tokens, MAXN, ms per control step (encoder + one denoiser call), CUDA-synchronised
+
+| encoder | denoiser | views | eager p50 / p99 | compiled p50 / p99 | GPU W |
+|---|---|---|---|---|---|
+| ViT-S | 20M | 3 | 3.5 / 3.7 | 1.9 / 2.0 | 26-29 |
+| ViT-B | 100M | 3 | 5.7 / 6.1 | 4.2 / 4.4 | 42-45 |
+| ViT-L | 100M | 1 | 7.4 / 8.0 | 6.2 / 6.5 | 36-37 |
+| ViT-L | 100M | 3 | 12.1 / 12.6 | 11.9 / 12.3 | 53-54 |
+| ViT-L | 300M | 3 | 14.2 / 14.8 | 14.0 / 14.5 | 51-52 |
+
+- Denoiser alone (128 tokens, compiled): 0.6 / 1.7 / 4.1 ms for 20M / 100M / 300M; token count 64-256
+  changes it by under 20%. ViT-L at 3 views is the dominant cost (10.2 ms; compile did not help it and
+  hit the recompile limit on changing view counts).
+- Every tested pipeline is under 15 ms p99, so one call per step fits a 50 Hz loop (20 ms) with the GPU
+  otherwise idle. Not measured: camera capture and preprocessing, a real V-JEPA checkpoint (the encoder
+  here is a same-size random ViT), contention from other GPU jobs (training alongside halves speed), and
+  the 16-call replan baseline (16x the denoiser, i.e. 27 ms at 100M — over budget at 50 Hz).
