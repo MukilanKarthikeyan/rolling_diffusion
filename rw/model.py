@@ -13,13 +13,14 @@ import torch.nn as nn
 
 
 class DFModel(nn.Module):
-    def __init__(self, sd, ad, C=4, H=16, K=16, d=256, L=6, nh=4):
+    def __init__(self, sd, ad, na=2, C=4, H=16, K=16, d=256, L=6, nh=4):
         super().__init__()
-        self.sd, self.ad, self.C, self.H, self.K, self.W = sd, ad, C, H, K, C + H
+        self.cfg = dict(sd=sd, ad=ad, na=na, C=C, H=H, K=K, d=d, L=L, nh=nh)
+        self.sd, self.ad, self.na, self.C, self.H, self.K, self.W = sd, ad, na, C, H, K, C + H
         W = self.W
         self.zin = nn.Linear(sd, d)
-        self.ain = nn.ModuleList([nn.Linear(ad, d) for _ in range(2)])
-        self.typ = nn.Parameter(torch.randn(3, d) * 0.02)
+        self.ain = nn.ModuleList([nn.Linear(ad, d) for _ in range(na)])
+        self.typ = nn.Parameter(torch.randn(1 + na, d) * 0.02)
         self.pos = nn.Parameter(torch.randn(W + 1, d) * 0.02)
         self.lvl = nn.Embedding(K + 1, d)
         layer = nn.TransformerEncoderLayer(d, nh, 4 * d, dropout=0.0, activation="gelu",
@@ -27,20 +28,20 @@ class DFModel(nn.Module):
         self.enc = nn.TransformerEncoder(layer, L, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d)
         self.zout = nn.Linear(d, sd)
-        self.aout = nn.ModuleList([nn.Linear(d, ad) for _ in range(2)])
+        self.aout = nn.ModuleList([nn.Linear(d, ad) for _ in range(na)])
 
     def forward(self, A, Z, kA, kZ, zmask=None):
-        """A [B,W,2,ad], Z [B,W+1,sd], kA [B,W,2], kZ [B,W+1] (long), zmask [B,W+1] bool (True = present)."""
+        """A [B,W,na,ad], Z [B,W+1,sd], kA [B,W,na], kZ [B,W+1] (long), zmask [B,W+1] bool (True = present)."""
         W = self.W
         hz = self.zin(Z) + self.typ[0] + self.pos + self.lvl(kZ)
-        ha = [self.ain[m](A[:, :, m]) + self.typ[1 + m] + self.pos[:W] + self.lvl(kA[:, :, m]) for m in range(2)]
+        ha = [self.ain[m](A[:, :, m]) + self.typ[1 + m] + self.pos[:W] + self.lvl(kA[:, :, m]) for m in range(self.na)]
         x = torch.cat([hz] + ha, 1)
         pad = None
         if zmask is not None:
-            pad = torch.cat([~zmask, torch.zeros(A.shape[0], 2 * W, dtype=torch.bool, device=A.device)], 1)
+            pad = torch.cat([~zmask, torch.zeros(A.shape[0], self.na * W, dtype=torch.bool, device=A.device)], 1)
         x = self.norm(self.enc(x, src_key_padding_mask=pad))
         Zh = self.zout(x[:, :W + 1])
-        Ah = torch.stack([self.aout[0](x[:, W + 1:2 * W + 1]), self.aout[1](x[:, 2 * W + 1:])], 2)
+        Ah = torch.stack([self.aout[m](x[:, W + 1 + m * W:W + 1 + (m + 1) * W]) for m in range(self.na)], 2)
         return Ah, Zh
 
 
@@ -74,19 +75,20 @@ def wedge_levels(H, K, gamma=1.0, device="cpu"):
     return (K * ((j + 1) / H) ** gamma).round().long().clamp(0, K)
 
 
-def sample_levels(B, C, H, K, dev, joint=True):
-    """Training mixture of noise patterns. Returns kA [B,W,2], kZ [B,W+1]."""
+def sample_levels(B, C, H, K, dev, na=2):
+    """Training mixture of noise patterns. Returns kA [B,W,na], kZ [B,W+1]. Token types: na arms, then z."""
+    nt = na + 1
     R = lambda *s: torch.rand(*s, device=dev)
     RI = lambda lo, hi, *s: torch.randint(lo, hi, s, device=dev)
     j = torch.arange(H, device=dev).float()
     mode = torch.multinomial(torch.tensor([0.30, 0.35, 0.20, 0.15], device=dev), B, True)
     # 0: independent per token
-    f0 = RI(0, K + 1, B, 3, H)
+    f0 = RI(0, K + 1, B, nt, H)
     # 1: wedge family: clip(round(K((j+1)/H)^gamma) + delta, floor, K); covers warm-up and re-noised wedges
-    gamma = torch.exp(math.log(0.4) + R(B, 3) * (math.log(2.5) - math.log(0.4)))
-    gamma = torch.where(R(B, 1) < 0.5, gamma[:, :1].expand(B, 3), gamma)
-    delta = torch.where(R(B, 3) < 0.5, 0, RI(1, K + 1, B, 3))
-    delta = torch.where(R(B, 1) < 0.7, delta[:, :1].expand(B, 3), delta)
+    gamma = torch.exp(math.log(0.4) + R(B, nt) * (math.log(2.5) - math.log(0.4)))
+    gamma = torch.where(R(B, 1) < 0.5, gamma[:, :1].expand(B, nt), gamma)
+    delta = torch.where(R(B, nt) < 0.5, 0, RI(1, K + 1, B, nt))
+    delta = torch.where(R(B, 1) < 0.7, delta[:, :1].expand(B, nt), delta)
     floor = torch.where(R(B, 1) < 0.6, 0, RI(1, K + 1, B, 1))
     f1 = (K * ((j + 1) / H) ** gamma[..., None]).round().long() + delta[..., None]
     f1 = torch.maximum(f1, floor[..., None]).clamp(max=K)
@@ -94,17 +96,17 @@ def sample_levels(B, C, H, K, dev, joint=True):
     k = RI(1, K + 1, B, 1)
     zc = torch.multinomial(torch.tensor([0.4, 0.2, 0.2, 0.2], device=dev), B, True)[:, None]
     kz = torch.where(zc == 0, k, torch.where(zc == 1, K, torch.where(zc == 2, 0, RI(0, K + 1, B, 1))))
-    f2 = torch.stack([k, k, kz], 1).expand(B, 3, H)
+    f2 = torch.stack([k] * na + [kz], 1).expand(B, nt, H)
     # 3: one independent level per token type (UWM-style slices)
-    f3 = RI(0, K + 1, B, 3, 1).expand(B, 3, H)
+    f3 = RI(0, K + 1, B, nt, 1).expand(B, nt, H)
     m = mode[:, None, None]
     f = torch.where(m == 0, f0, torch.where(m == 1, f1, torch.where(m == 2, f2, f3)))
     # context: observed z mostly clean; past actions clean / masked (delusion fix) / random
     cz = torch.where(R(B, 1) < 0.9, 0, RI(0, K + 1, B, C + 1))
     u = R(B, 1, 1)
-    ca = torch.where(u < 0.5, 0, torch.where(u < 0.8, K, RI(0, K + 1, B, C, 2)))
-    kA = torch.cat([ca, f[:, :2].permute(0, 2, 1)], 1)
-    kZ = torch.cat([cz, f[:, 2]], 1)
+    ca = torch.where(u < 0.5, 0, torch.where(u < 0.8, K, RI(0, K + 1, B, C, na)))
+    kA = torch.cat([ca.expand(B, C, na), f[:, :na].permute(0, 2, 1)], 1)
+    kZ = torch.cat([cz.expand(B, C + 1), f[:, na]], 1)
     return kA, kZ
 
 
@@ -132,13 +134,13 @@ def train(Z, A, joint=True, steps=20000, bs=256, lr=3e-4, seed=0, log=None, C=4,
     torch.manual_seed(seed)
     norm = Norm(Z, A)
     N, T = A.shape[:2]
-    W = C + H
+    W, na = C + H, A.shape[2]
     Zn, An = norm.z(Z), norm.a(A)
-    rest = norm.a(torch.zeros(A.shape[-1], device=dev)).expand(N, 1, 2, -1)
+    rest = norm.a(torch.zeros(A.shape[-1], device=dev)).expand(N, 1, na, -1)
     Zp = torch.cat([Zn[:, :1].expand(N, C, -1), Zn, Zn[:, -1:].expand(N, H, -1)], 1)
-    Ap = torch.cat([rest.expand(N, C, 2, -1), An, rest.expand(N, H, 2, -1)], 1)
-    model = DFModel(Z.shape[-1], A.shape[-1], C, H, K, **mk).to(dev)
-    ema = DFModel(Z.shape[-1], A.shape[-1], C, H, K, **mk).to(dev)
+    Ap = torch.cat([rest.expand(N, C, na, -1), An, rest.expand(N, H, na, -1)], 1)
+    model = DFModel(Z.shape[-1], A.shape[-1], na, C, H, K, **mk).to(dev)
+    ema = DFModel(Z.shape[-1], A.shape[-1], na, C, H, K, **mk).to(dev)
     ema.load_state_dict(model.state_dict())
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01, fused=dev != 'cpu')
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=0.03)
@@ -151,7 +153,7 @@ def train(Z, A, joint=True, steps=20000, bs=256, lr=3e-4, seed=0, log=None, C=4,
         s = torch.randint(0, T, (bs,), device=dev)  # window start (padded index) = current step t
         Zw = Zp[n[:, None], s[:, None] + idx]
         Aw = Ap[n[:, None], s[:, None] + idx[:W]]
-        kA, kZ = sample_levels(bs, C, H, K, dev)
+        kA, kZ = sample_levels(bs, C, H, K, dev, na)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev != "cpu"):
             Ah, Zh = model(add_noise(Aw, kA, K), add_noise(Zw, kZ, K), kA, kZ, zmask)
         Ah, Zh = Ah.float(), Zh.float()

@@ -22,17 +22,17 @@ class _Base:
     def _hist_reset(self, zn, rest_a):
         B, C, H, K = self.B, self.C, self.H, self.K
         self.hz = zn[:, None].repeat(1, C + 1, 1)
-        self.ha = rest_a.expand(B, C, 2, -1).clone()
-        self.A = torch.randn(B, H, 2, self.m.ad, device=self.dev)
+        self.ha = rest_a.expand(B, C, self.m.na, -1).clone()
+        self.A = torch.randn(B, H, self.m.na, self.m.ad, device=self.dev)
         self.Z = torch.randn(B, H, self.m.sd, device=self.dev)
-        self.kA = torch.full((B, H, 2), K, device=self.dev)
+        self.kA = torch.full((B, H, self.m.na), K, device=self.dev)
         self.kZ = torch.full((B, H), K, device=self.dev)
 
     @torch.no_grad()
     def _call(self, tgtA, tgtZ):
         """One network evaluation; moves future tokens to the target levels."""
         B, C, K = self.B, self.C, self.K
-        ha, kha = self.ha, torch.zeros(B, C, 2, dtype=torch.long, device=self.dev)
+        ha, kha = self.ha, torch.zeros(B, C, self.m.na, dtype=torch.long, device=self.dev)
         if self.mask_past:
             ha, kha = torch.randn_like(ha), kha + K
         A_in, kA_in = torch.cat([ha, self.A], 1), torch.cat([kha, self.kA], 1)
@@ -67,17 +67,17 @@ class Wedge(_Base):
     def __init__(self, model, B, sched=None, delta=0, catchup=3, surprise_thr=None, **kw):
         super().__init__(model, B, **kw)
         if sched is None:
-            sched = wedge_levels(self.H, self.K, 1.0, self.dev)[None].expand(3, -1)
+            sched = wedge_levels(self.H, self.K, 1.0, self.dev)[None].expand(self.m.na + 1, -1)
         self.sched = sched.to(self.dev)
-        z = torch.zeros(3, 1, dtype=torch.long, device=self.dev)
+        z = torch.zeros(self.m.na + 1, 1, dtype=torch.long, device=self.dev)
         self.sched_prev = torch.cat([z, self.sched[:, :-1]], 1)  # level after the call (= sched at lag j-1)
         self.delta, self.catchup, self.thr = delta, catchup, surprise_thr
         self.zpred = None
         self.n_trig = torch.zeros(B, device=self.dev)
         self.last_surprise = None
 
-    def _split(self, s):  # [3,H] -> ([1,H,2], [1,H])
-        return s[:2].T[None], s[2][None]
+    def _split(self, s):  # [na+1,H] -> ([1,H,na], [1,H])
+        return s[:-1].T[None], s[-1][None]
 
     def reset(self, zn, rest_a):
         self._hist_reset(zn, rest_a)
@@ -148,8 +148,8 @@ def rollout(env, ctrl, norm, oracle_trigger=False, record=False):
     rest = norm.a(torch.zeros(ctrl.m.ad, device=ctrl.dev))
     z = env.obs()
     ctrl.reset(norm.z(z), rest)
-    traj, sur = [], []
-    pushed_prev = env.pushed.clone()
+    traj, sur, zp = [], [], []
+    pushed_prev = env.pushed.clone() if oracle_trigger else None
     for _ in range(env.T):
         trig = None
         if oracle_trigger:
@@ -160,7 +160,9 @@ def rollout(env, ctrl, norm, oracle_trigger=False, record=False):
         z = env.obs()
         if record:
             traj.append(env.pos.clone())
+            zp.append(norm.uz(ctrl.Zh).clone() if record == 'z' else None)
             if getattr(ctrl, "last_surprise", None) is not None:
                 sur.append(ctrl.last_surprise.clone())
     return dict(traj=torch.stack(traj, 1) if traj else None, surprise=torch.stack(sur, 1) if sur else None,
-                nfe_per_action=ctrl.nfe / env.T, warm_nfe=ctrl.warm_nfe)
+                nfe_per_action=ctrl.nfe / env.T, warm_nfe=ctrl.warm_nfe,
+                zpred=torch.stack(zp, 1) if zp and zp[0] is not None else None)

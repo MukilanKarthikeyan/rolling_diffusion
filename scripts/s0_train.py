@@ -21,5 +21,5 @@ t0 = time.time()
 model, norm = train(Z, A, joint=bool(a.joint), steps=a.steps, bs=a.bs, seed=a.seed,
                     log=lambda s: print(s, f"[{time.time()-t0:.0f}s]", flush=True))
 out = a.out or f"runs/s0_{'joint' if a.joint else 'act'}_n{a.n}_s{a.seed}.pt"
-torch.save(dict(model=model.state_dict(), norm=norm.state(), joint=bool(a.joint), args=vars(a)), out)
+torch.save(dict(cfg=model.cfg, model=model.state_dict(), norm=norm.state(), joint=bool(a.joint), args=vars(a)), out)
 print("saved", out, "params", sum(p.numel() for p in model.parameters()))

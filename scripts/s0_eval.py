@@ -10,7 +10,7 @@ dev = "cuda"
 
 def load(path):
     ck = torch.load(path, map_location=dev)
-    m = DFModel(SD, AD).to(dev)
+    m = DFModel(**ck.get("cfg", dict(sd=SD, ad=AD))).to(dev)
     m.load_state_dict(ck["model"])
     return m.eval(), Norm.load(ck["norm"]), ck["joint"]
 
