@@ -202,3 +202,29 @@ exponents for the left arm, right arm and observation tokens (smaller = steeper 
   (right-arm delay) shows no interaction, and agreement is confounded by the model-fit residual.
 - Eval default fixed: `wedge:gL=..,gR=..` without `gZ` used to leave the observation tokens
   on the linear schedule (joint rows in `runs/s0_het.jsonl` are confounded; use `runs/s0_het2.jsonl`). It now defaults to the steeper arm.
+
+### Query-mode check of the joint model (is it a world-action model?) — `scripts/s0_wamcheck.py`
+
+3000 held-out demonstrator windows, open loop, 4-step clean context, seed-0 40k-step joint model.
+Position RMSE per coordinate in env units at lags 1 / 2 / 4 / 8 / 16 (per-step process noise 0.01;
+typical action magnitude 0.046).
+
+| query | lag 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| copy last observation | 0.053 | 0.101 | 0.189 | 0.341 | 0.579 |
+| constant velocity | 0.035 | 0.068 | 0.146 | 0.332 | 0.667 |
+| noise floor given the actions | 0.010 | 0.014 | 0.020 | 0.028 | 0.040 |
+| forward dynamics (actions given), 1 call | 0.020 | 0.021 | 0.023 | 0.025 | 0.035 |
+| observations only (actions unknown), 16 calls | 0.028 | 0.034 | 0.052 | 0.105 | 0.098 |
+| joint (both sampled), 16 calls | 0.028 | 0.034 | 0.050 | 0.099 | 0.096 |
+
+- Inverse dynamics (future observations given, 1 call): action RMSE 0.005-0.006 at every lag, against
+  action noise 0.004 and a posterior floor of about 0.0037.
+- Policy sample vs the demonstrator's actual action: 0.008 at lag 1 rising to 0.025 at lag 16 (it is one
+  sample from a multimodal distribution, so this is not an error measure beyond lag 1).
+- Self-consistency of joint samples (predicted positions vs integrating the predicted actions):
+  0.022 at lag 1, 0.052 at lag 16, i.e. about one step of motion by the end of the plan.
+- Forward dynamics has a ~0.02 error floor at lag 1, twice the process noise: precision-limited, not
+  horizon-limited. It beats the naive floor at lag 16 because the demonstrator's later actions reveal
+  earlier noise.
+- Representation learning is not tested: observations are the 7 true state numbers, there is no encoder.
