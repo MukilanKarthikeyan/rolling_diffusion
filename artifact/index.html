@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rolling wedge rollout replays</title>
+<meta name="claude:search" content="Animated replays of a small diffusion-forcing world-action model controlling two toy tasks: a two-arm fork-and-corridor task and a T-maze with a late cue. Pick a condition and an episode, then play, pause or scrub to compare controllers side by side, including the model's predicted future and re-noise triggers. A grid of small top-down canvases with success rates.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: lab-bench sheet. One shared transport per task, a grid of identical top-down panels. */
+:root{
+  --bg:#f3f5f7; --panel:#ffffff; --ink:#18212b; --muted:#5d6b7a; --line:#d5dbe2;
+  --accent:#0d6e74; --armL:#2563c9; --armR:#c9620a; --good:#1c7a45; --bad:#b3261e; --warn:#8a6100;
+  --field:#eef1f4; --wall:#a9b3bf;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#11161c; --panel:#19212a; --ink:#e6ebf0; --muted:#98a5b3; --line:#2d3945;
+    --accent:#4fc3c9; --armL:#6ea4ff; --armR:#f0a04b; --good:#5fd08c; --bad:#ff8a80; --warn:#e0b84a;
+    --field:#141b22; --wall:#5a6776; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#11161c; --panel:#19212a; --ink:#e6ebf0; --muted:#98a5b3; --line:#2d3945;
+  --accent:#4fc3c9; --armL:#6ea4ff; --armR:#f0a04b; --good:#5fd08c; --bad:#ff8a80; --warn:#e0b84a;
+  --field:#141b22; --wall:#5a6776; color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.5}
+main{max-width:1180px;margin:0 auto;padding:28px 20px 64px;display:flex;flex-direction:column;gap:36px}
+h1{font-size:26px;font-weight:600;margin:0 0 6px;text-wrap:balance;letter-spacing:-0.01em}
+h2{font-size:19px;font-weight:600;margin:0 0 4px;text-wrap:balance}
+p{margin:0;max-width:68ch}
+.muted{color:var(--muted)}
+.lede{display:flex;flex-direction:column;gap:8px}
+section{display:flex;flex-direction:column;gap:14px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:3px;border-radius:2px;display:inline-block}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;position:sticky;top:0;z-index:2}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:0;border-right:1px solid var(--line);border-radius:0}
+.seg button:last-child{border-right:0}
+button{font:500 13px var(--sans);color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer}
+button:hover{background:var(--field)}
+button[aria-pressed="true"]{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.play{min-width:68px}
+label{font-size:13px;color:var(--muted);display:inline-flex;align-items:center;gap:6px}
+input[type=range]{accent-color:var(--accent);width:180px;max-width:46vw}
+.step{font:13px var(--mono);font-variant-numeric:tabular-nums;color:var(--muted);min-width:9ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.card h3{font-size:13.5px;font-weight:600;margin:0;line-height:1.3;min-height:2.6em}
+.meta{font:12px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums;display:flex;justify-content:space-between;gap:6px}
+.rate{font:500 20px var(--mono);font-variant-numeric:tabular-nums;line-height:1.1}
+.rate small{font:12px var(--sans);color:var(--muted);font-weight:400}
+canvas{width:100%;display:block;background:var(--field);border-radius:5px}
+.chip{font:500 12px var(--sans);padding:1px 7px;border-radius:10px;border:1px solid currentColor;align-self:flex-start}
+.chip.ok{color:var(--good)} .chip.fail{color:var(--bad)} .chip.run{color:var(--muted)}
+.note{font-size:13px;color:var(--muted);max-width:80ch}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<main>
+  <div class="lede">
+    <h1>Rolling wedge rollout replays</h1>
+    <p>Closed-loop rollouts of the seed-0 toy models from Stage 0. Every panel in a row of controls runs the same episode: same start, same noise seed, same disturbance. Only the controller differs.</p>
+    <p class="muted">Success rates are over 500 rollouts of this exact setting, so they differ by a point or two from the 2000-rollout tables in the results log. Six episodes per setting are stored for replay; they are the first six, not picked.</p>
+  </div>
+
+  <section id="fork">
+    <div>
+      <h2>TwoArm-Fork</h2>
+      <p class="muted">Two arms travel up the page. Each must pass the round obstacle on one side, thread its own narrow corridor, and reach the goal. The right arm starts 16 steps late. Success means both arms finish without touching the obstacle or leaving a corridor.</p>
+    </div>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--armL)"></i>left arm</span>
+      <span><i class="sw" style="background:var(--armR)"></i>right arm</span>
+      <span><i class="dot" style="background:var(--wall)"></i>obstacle</span>
+      <span>shaded bands: each arm's corridor</span>
+      <span>small dots: the model's predicted future positions</span>
+      <span><i class="dot" style="border:2px solid var(--warn)"></i>ring: re-noise triggered</span>
+    </div>
+    <div class="bar" data-task="fork"></div>
+    <div class="grid"></div>
+    <p class="note">Push: the right arm is knocked across the centre line 8 steps after it starts. Corridor jump: the right arm's corridor moves sideways 16 steps after it starts. The action-only model predicts no observations, so it has no predicted future and no surprise signal.</p>
+  </section>
+
+  <section id="tmaze">
+    <div>
+      <h2>Delusion T-maze</h2>
+      <p class="muted">One agent travels up. The correct side stays hidden until it crosses the dashed line; above the solid divider it can no longer switch. A conflict episode is one where the agent was already leaning the wrong way when the cue appeared.</p>
+    </div>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--armL)"></i>agent path</span>
+      <span><i class="dot" style="background:var(--good)"></i>correct goal, shown once the cue is revealed</span>
+      <span>dashed line: cue revealed</span>
+      <span>small dots: predicted future positions</span>
+      <span><i class="dot" style="border:2px solid var(--warn)"></i>ring: re-noise triggered</span>
+    </div>
+    <div class="bar" data-task="tmaze"></div>
+    <div class="grid"></div>
+    <p class="note">The demonstrator panel shows the training data's behaviour: the cue-knowing expert leans toward the correct side before the cue is visible, which is what the cloned policy mistakes for a reason to trust its own lean. Test episodes have no pushes.</p>
+  </section>
+  <p class="note err" id="err" hidden></p>
+</main>
+
+<script>
+const LABEL = {
+  fork: {
+    conds: {nominal: "No disturbance", pushR: "Push on right arm", jumpR: "Corridor jump"},
+    ctrl: {
+      expert: ["Scripted demonstrator", "reference"],
+      chunk1: ["Replan every step", "16 calls/step"],
+      chunk8: ["Chunked, 8 executed", "2 calls/step"],
+      wedge1: ["Linear wedge", "1 call/step"],
+      wedge03: ["Steep wedge", "1 call/step"],
+      wedge03rn: ["Steep wedge + re-noise", "1 call/step"],
+      act03: ["Action-only steep wedge", "1 call/step"]
+    }
+  },
+  tmaze: {
+    conds: {markov: "Honest expert demos", priv: "Cue-knowing expert demos", "priv+push": "Cue-knowing expert + pushes"},
+    ctrl: {
+      expert: ["Demonstrator (training data)", "reference"],
+      chunk1: ["Replan every step", "16 calls/step"],
+      wedge: ["Wedge", "1 call/step"],
+      wedge_rn: ["Wedge + re-noise", "1 call/step"],
+      chunk1_mp: ["Replan, action history masked", "16 calls/step"],
+      wedge_rn_mp: ["Wedge + re-noise, history masked", "1 call/step"]
+    }
+  }
+};
+const VIEW = {fork: {x0: -0.85, x1: 0.85, y0: -0.15, y1: 3.0}, tmaze: {x0: -0.95, x1: 0.95, y0: -0.12, y1: 1.95}};
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function makeTask(task, D) {
+  const sec = document.getElementById(task), bar = sec.querySelector(".bar"), grid = sec.querySelector(".grid");
+  const L = LABEL[task], G = D.geom, T = G.T, V = VIEW[task];
+  const st = {cond: Object.keys(L.conds)[0], ep: 0, f: reduce ? T : 0, playing: !reduce, speed: 1, plan: true};
+  let panels = [];
+
+  // controls
+  const seg = (items, cur, on, lab) => {
+    const w = document.createElement("div"); w.className = "seg"; w.setAttribute("role", "group"); w.setAttribute("aria-label", lab);
+    items.forEach(([v, t]) => { const b = document.createElement("button"); b.textContent = t; b.setAttribute("aria-pressed", v === cur());
+      b.onclick = () => { on(v); [...w.children].forEach(c => c.setAttribute("aria-pressed", c === b)); }; w.append(b); });
+    return w;
+  };
+  const play = document.createElement("button"); play.className = "play";
+  const setPlay = p => { st.playing = p; play.textContent = p ? "Pause" : "Play"; };
+  play.onclick = () => { if (!st.playing && st.f >= T) st.f = 0; setPlay(!st.playing); };
+  const lab = document.createElement("label"); lab.textContent = "Step ";
+  const range = document.createElement("input"); range.type = "range"; range.min = 0; range.max = T; range.value = st.f; range.id = task + "-scrub";
+  range.oninput = () => { st.f = +range.value; setPlay(false); draw(); };
+  lab.append(range);
+  const stepTxt = document.createElement("span"); stepTxt.className = "step";
+  const planBtn = document.createElement("button"); planBtn.textContent = "Predicted future"; planBtn.setAttribute("aria-pressed", "true");
+  planBtn.onclick = () => { st.plan = !st.plan; planBtn.setAttribute("aria-pressed", st.plan); draw(); };
+  bar.append(
+    seg(Object.entries(L.conds), () => st.cond, v => { st.cond = v; st.f = 0; build(); setPlay(!reduce); }, "Condition"),
+    seg([0, 1, 2, 3, 4, 5].map(i => [i, "Ep " + (i + 1)]), () => st.ep, v => { st.ep = v; st.f = 0; setPlay(!reduce); draw(); }, "Episode"),
+    play, lab, stepTxt,
+    seg([[0.5, "0.5×"], [1, "1×"], [2, "2×"]], () => st.speed, v => { st.speed = v; }, "Speed"),
+    planBtn);
+  setPlay(st.playing);
+
+  function build() {
+    grid.textContent = ""; panels = [];
+    for (const c of D.cells.filter(c => c.cond === st.cond)) {
+      const [name, calls] = L.ctrl[c.ctrl];
+      const card = document.createElement("div"); card.className = "card";
+      const h = document.createElement("h3"); h.textContent = name;
+      const rate = document.createElement("div"); rate.className = "rate";
+      rate.innerHTML = c.rate.toFixed(1) + "%<small> success</small>";
+      const meta = document.createElement("div"); meta.className = "meta";
+      meta.innerHTML = "<span>" + calls + "</span>" + (c.rate_conflict != null ? "<span>conflict " + c.rate_conflict.toFixed(0) + "%</span>" : "");
+      const cv = document.createElement("canvas");
+      const chip = document.createElement("span"); chip.className = "chip run";
+      card.append(h, rate, meta, cv, chip); grid.append(card);
+      panels.push({c, cv, chip});
+    }
+    size(); draw();
+  }
+
+  function size() {
+    const dpr = window.devicePixelRatio || 1;
+    for (const p of panels) {
+      const w = p.cv.clientWidth || 160, h = Math.round(w * (V.y1 - V.y0) / (V.x1 - V.x0));
+      p.cv.style.height = h + "px"; p.cv.width = Math.round(w * dpr); p.cv.height = Math.round(h * dpr); p.w = w; p.h = h; p.dpr = dpr;
+    }
+  }
+
+  function draw() {
+    range.value = st.f; stepTxt.textContent = "step " + String(st.f).padStart(2, "0") + "/" + T;
+    const col = {L: css("--armL"), R: css("--armR"), wall: css("--wall"), line: css("--line"), ink: css("--ink"),
+                 muted: css("--muted"), good: css("--good"), bad: css("--bad"), warn: css("--warn")};
+    for (const p of panels) {
+      const {c, cv} = p, g = cv.getContext("2d"), e = st.ep, f = st.f;
+      const sx = p.w / (V.x1 - V.x0), X = x => (x - V.x0) * sx, Y = y => p.h - (y - V.y0) * sx;
+      g.setTransform(p.dpr, 0, 0, p.dpr, 0, 0); g.clearRect(0, 0, p.w, p.h);
+      const na = task === "fork" ? 2 : 1, cols = [col.L, col.R];
+      const P = (fr, a) => [c.pos[e][fr][2 * a] / 1000, c.pos[e][fr][2 * a + 1] / 1000];
+
+      if (task === "fork") {
+        const ox = c.ox[e][Math.min(f, T - 1)];
+        for (let a = 0; a < 2; a++) {
+          g.globalAlpha = 0.22; g.fillStyle = cols[a];
+          g.fillRect(X(ox[a] / 1000 - G.w), Y(G.y_c1), 2 * G.w * sx, (G.y_c1 - G.y_c0) * sx); g.globalAlpha = 1;
+        }
+        g.fillStyle = col.wall; g.beginPath(); g.arc(X(0), Y(G.y_obst), G.r_obst * sx, 0, 7); g.fill();
+        g.strokeStyle = col.muted; g.lineWidth = 1.5; g.beginPath(); g.arc(X(G.goal[0]), Y(G.goal[1]), 0.1 * sx, 0, 7); g.stroke();
+      } else {
+        g.strokeStyle = col.muted; g.lineWidth = 1; g.setLineDash([4, 4]);
+        g.beginPath(); g.moveTo(0, Y(G.y_r)); g.lineTo(p.w, Y(G.y_r)); g.stroke(); g.setLineDash([]);
+        g.strokeStyle = col.wall; g.lineWidth = 4; g.beginPath(); g.moveTo(X(0), Y(G.y_d)); g.lineTo(X(0), 0); g.stroke();
+        const shown = c.t_reveal[e] >= 0 && f >= c.t_reveal[e];
+        for (const s of [-1, 1]) {
+          g.beginPath(); g.arc(X(s * G.gx), Y(G.gy), 0.15 * sx, 0, 7);
+          if (shown && s === c.u[e]) { g.fillStyle = col.good; g.globalAlpha = 0.55; g.fill(); g.globalAlpha = 1; }
+          g.strokeStyle = col.muted; g.lineWidth = 1.5; g.stroke();
+        }
+      }
+
+      // predicted future (model's clean-observation estimate at this step)
+      if (st.plan && c.plan && f < T) {
+        const pl = c.plan[e][f];
+        for (let a = 0; a < na; a++) { g.fillStyle = cols[a];
+          pl.forEach((q, j) => { g.globalAlpha = 0.75 - 0.07 * j; g.beginPath(); g.arc(X(q[2 * a] / 100), Y(q[2 * a + 1] / 100), 1.8, 0, 7); g.fill(); }); }
+        g.globalAlpha = 1;
+      }
+      // paths and heads
+      for (let a = 0; a < na; a++) {
+        g.strokeStyle = cols[a]; g.lineWidth = 2; g.lineJoin = "round"; g.beginPath();
+        for (let k = 0; k <= f; k++) { const [x, y] = P(k, a); k ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)); }
+        g.stroke();
+        const [x, y] = P(f, a); g.fillStyle = cols[a]; g.beginPath(); g.arc(X(x), Y(y), 4.5, 0, 7); g.fill();
+      }
+      // re-noise triggers within the last 3 steps
+      if (c.trig && c.trig[e].some(t => t <= f && f - t < 4)) {
+        for (let a = 0; a < na; a++) { const [x, y] = P(f, a); g.strokeStyle = col.warn; g.lineWidth = 2; g.beginPath(); g.arc(X(x), Y(y), 9, 0, 7); g.stroke(); }
+      }
+      // disturbance marker
+      if (task === "fork" && c.cond !== "nominal") {
+        const t = c.ev_t[e][1];
+        if (t >= 0 && f >= t && f - t < 8) { g.fillStyle = col.ink; g.font = "500 11px " + css("--sans"); g.fillText(c.cond === "pushR" ? "push" : "corridor moved", 6, 14); }
+      }
+      // outcome chip
+      const ok = task === "fork" ? c.ok[e][0] && c.ok[e][1] : c.ok[e];
+      let txt = "running", cls = "run";
+      if (f >= T) { txt = ok ? "success" : (task === "fork" && (c.collided[e][0] || c.collided[e][1]) ? "hit obstacle" : "failed"); cls = ok ? "ok" : "fail"; }
+      if (task === "tmaze" && c.conflict[e]) txt += " · conflict";
+      p.chip.textContent = txt; p.chip.className = "chip " + cls;
+    }
+  }
+
+  let acc = 0, last = 0;
+  function tick(ts) {
+    const dt = Math.min(100, ts - last); last = ts;
+    if (st.playing) {
+      acc += dt * st.speed * (task === "fork" ? 14 : 8) / 1000;
+      if (acc >= 1) { st.f = Math.min(T, st.f + Math.floor(acc)); acc %= 1; if (st.f >= T) setPlay(false); draw(); }
+    }
+    requestAnimationFrame(tick);
+  }
+  addEventListener("resize", () => { size(); draw(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+  new MutationObserver(draw).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+  build(); requestAnimationFrame(tick);
+}
+
+fetch("data.json").then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+  .then(d => { makeTask("fork", d.fork); makeTask("tmaze", d.tmaze); })
+  .catch(e => { const el = document.getElementById("err"); el.hidden = false; el.textContent = "The replay data did not load (" + e.message + "). Reload the page to try again."; });
+</script>
+</body>
+</html>
