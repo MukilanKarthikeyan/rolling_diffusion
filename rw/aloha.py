@@ -10,6 +10,7 @@ Transfer Cube modes (handover place): 0 = near (y 0.44), 1 = far (y 0.56); P(mod
 import collections
 import numpy as np
 from dm_control import mujoco
+from mujoco import __version__ as mujoco_version
 from dm_control.rl import control
 from gym_aloha.constants import ASSETS_DIR, DT
 from gym_aloha.tasks import sim as sim_tasks
@@ -55,7 +56,8 @@ def make_env(task="transfer_cube", ee=False, render=False):
     if ee:
         # Under MuJoCo 3 the stock weld (solimp .25 .25) lets the gripper lag its mocap target by ~7 cm and
         # ACT's scripted grasps miss. Stiffen it; keep the weld offset MuJoCo computes at the zero pose.
-        physics.model.eq_solimp[:, 0], physics.model.eq_solimp[:, 1] = 0.9, 0.95
+        if int(mujoco_version.split(".")[0]) >= 3:
+            physics.model.eq_solimp[:, 0], physics.model.eq_solimp[:, 1] = 0.9, 0.95
     t = _state_obs(name[1])()
     t.render = render
     return control.Environment(physics, t, float("inf"), control_timestep=DT, n_sub_steps=None, flat_observation=False)

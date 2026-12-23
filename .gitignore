@@ -4,3 +4,4 @@ __pycache__/
 *.pt
 data/
 .venv311/
+.venv311b/

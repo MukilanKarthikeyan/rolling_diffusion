@@ -87,7 +87,21 @@ login that has accepted their terms; they are not analysed yet.
   noise the corridor has to correct.
 - 40k-step model: steep wedge 94-95% nominal but 11-15% after a push across the midline (collides with
   the obstacle following the stale plan): the reactivity limit (C4), stronger than in the pilot.
-- Open problem being fixed: the model's inter-arm agreement is 68-77% instead of 90% (mode-table TV
-  0.13-0.22), with the replanning sampler too, so it is the model, not the wedge. Cause: with uniform
-  levels the left/right decision happens at noise fractions 0.90-0.99, inside the first denoising step.
-  A noise-level shift (more levels at high noise) and stochastic sampling both help; retraining now.
+- Model check (corrected). I first read the 68-77% inter-arm agreement as a sampler problem and tried a
+  noise-level shift; that was a wrong turn. The demos contain pushes that flip an arm's side, so a plan
+  sampled at t = 0 should match the push-inclusive mix (agreement 0.725), and it does: mode-table TV
+  0.045 (shift 6, 20k steps) and 0.064 (uniform levels, 40k steps) against that reference.
+- Real residual: at the step where both arms pick a side, with a clean history, the truth is 0.88
+  agreement; the model gives 0.75-0.76. It is the network's conditional, not the sampler: with the left
+  arm's first lateral action given clean, it predicts P(right arm same side) 0.82-0.86 where the truth is
+  0.93, and 0.31-0.51 where the truth is 0.17. Letting one arm lead the other in noise level (up to fully
+  sequential) does not change it; fully stochastic sampling lifts it to 0.79-0.84. Longer training showed
+  no trend (8k, 20k, 40k steps). Gate 0's agreement test (0.9 +- 0.03) will fail until this is fixed.
+- `shift` (more levels at high noise) and `eta` (stochastic sampling) remain as options; default off.
+
+### Stage 1 prep: ALOHA sim on the Thor — `rw/aloha.py`, `scripts/s1_aloha_demos.py`
+- State-only scripted Transfer Cube demos with a known mode variable (handover near/far, P(far) = 0.7):
+  96 of 96 succeed in both modes, cube held at the end, 480 episodes in about 15 s on 12 cores.
+- This needs `.venv311b` (mujoco 2.3.7, dm_control 1.0.14, the versions ACT used). Under mujoco 3.8.1
+  (`.venv311`) the end-effector env's mocap weld is soft and the handover drops the cube; closed-loop
+  evaluation should use the same 2.3.7 environment for consistency. Insertion script not written yet.
